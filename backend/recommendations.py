@@ -10,6 +10,7 @@ from backend.config import (
     BACK_TO_BACK_LOGIT,
     MARKET_ANCHOR_W_MODEL,
     MAX_OFFER_AGE_HOURS,
+    MONEYLINE_MIN_EXPECTED_VALUE,
     POLICY_VERSION,
     TOTAL_MIN_EDGE_GOALS,
 )
@@ -74,6 +75,7 @@ SETTLEMENT_COLUMNS = [
 PRICING_WEIGHTS = {
     "back_to_back_logit": BACK_TO_BACK_LOGIT,
     "market_anchor_w_model": MARKET_ANCHOR_W_MODEL,
+    "moneyline_min_expected_value": MONEYLINE_MIN_EXPECTED_VALUE,
     "total_min_edge_goals": TOTAL_MIN_EDGE_GOALS,
     "tie_split": TIE_SPLIT,
     "grid_tail_tolerance": TAIL_TOLERANCE,
@@ -256,11 +258,14 @@ def _candidate(projection, offer, market) -> dict:
 
 
 def _eligible(candidate: dict, market: str) -> bool:
-    if candidate["expected_value_per_unit"] <= 0:
-        return False
+    if market == "h2h":
+        return candidate["expected_value_per_unit"] >= MONEYLINE_MIN_EXPECTED_VALUE
     # The goal gap alone ignores the juice: a juiced line can clear it while
     # the side's own probability is below break-even.
-    return market == "h2h" or candidate["edge_points"] >= TOTAL_MIN_EDGE_GOALS
+    return (
+        candidate["expected_value_per_unit"] > 0
+        and candidate["edge_points"] >= TOTAL_MIN_EDGE_GOALS
+    )
 
 
 def decide(
@@ -332,7 +337,11 @@ def decide(
                 candidates.append(candidate)
             eligible = [c for c in candidates if _eligible(c, market)]
             if not eligible:
-                if market == "h2h" or any(
+                if market == "h2h" and any(
+                    c["expected_value_per_unit"] > 0 for c in candidates
+                ):
+                    reason = "below_edge_threshold"
+                elif market == "h2h" or any(
                     c["edge_points"] >= TOTAL_MIN_EDGE_GOALS for c in candidates
                 ):
                     reason = "price_below_break_even"

@@ -11,7 +11,7 @@ PROCESSED_DIR = DATA_DIR / "processed"
 STATIC_DIR = REPO_ROOT / "backend" / "data_static"
 
 MODEL_VERSION = "nhl-poisson-v2.2"
-POLICY_VERSION = "nhl-picks-v3.1"
+POLICY_VERSION = "nhl-picks-v3.2"
 
 # Seasons are start years: 2026 is 2026-27. MoneyPuck rows exist from 2008; the
 # model needs a rolling window, league means from completed seasons, and the
@@ -63,6 +63,15 @@ MIN_PRICE_MULTIPLIER = 1.1
 # picks at -250 or shorter instead of 109. The change makes the stated edge
 # honest; it does not raise the return.
 BACK_TO_BACK_LOGIT = -0.15
+# Since nhl-picks-v3.2 (2026-11-30) a moneyline needs 2 percent expected
+# value, not just a positive one. The shift's own standard error (0.063 logit)
+# is worth 1.6 percent of value at a -300 favorite and 3.2 at even money, so
+# a smaller edge is inside the shift's uncertainty; under v3.1 the -200 and
+# shorter picks claimed 0.3 to 1.5 percent. Replayed at the 2022-26 close the
+# gate keeps 597 of 987 picks and the same return (+2.3 +/- 4.4 percent
+# against +2.2 +/- 3.0). It was set from the shift's uncertainty, not fitted
+# to that return, and was Rene's product decision.
+MONEYLINE_MIN_EXPECTED_VALUE = 0.02
 # The goal total still blends halfway with the market's total; that weight and
 # the half-goal gate are Rene's product decision, not fitted estimates, and
 # the backtest shows no edge for totals at any setting. Do not retune them
