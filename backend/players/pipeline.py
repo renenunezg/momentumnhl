@@ -8,6 +8,15 @@ qualified players at his position on a normal curve (50 the median, 10 points
 a standard deviation, stopped at 20 and 80), as the college football grades do.
 Skater value is skewed toward a few stars, so grading the value itself put
 seven forwards at 80.
+
+A `form` row compares a player's latest games with his season, positive when
+hot. The skater rating cannot be split by game (its on-ice effects come from a
+ridge fit over two years of stints), so skater form uses the raw counterpart
+of its 5v5 term: on-ice expected goals for minus against at 5v5 per 60
+minutes. Goalie form is goals saved above expected per 60, the goalie rating's
+own measure. On 2026-27 through November the window's spread was about the
+same in every group (SD 0.48 forwards, 0.42 defensemen, 0.47 goalies), so no
+group gets a longer window.
 """
 
 import math
@@ -34,6 +43,8 @@ SKATER_TRAITS = [
     "power_play", "even_strength_defense", "penalty_kill",
 ]  # fmt: skip
 GOALIE_TRAIT = "goals_saved"
+FORM_TRAIT = "form"
+SKATER_FORM_GAMES, GOALIE_FORM_GAMES = 10, 5
 POSITION_TRAIT_COLUMNS = [
     "season", "week", "as_of", "model_version", "athlete_id", "athlete_name",
     "headshot_url", "team", "position_group", "games", "trait", "value",
@@ -54,6 +65,37 @@ def _grade(values: pd.Series, group: pd.Series) -> pd.Series:
     size = values.groupby(group).transform("size")
     standard = pd.Series(norm.ppf((rank - 0.375) / (size + 0.25)), index=values.index)
     return (GRADE_MEAN + GRADE_SD * standard).clip(GRADE_MIN, GRADE_MAX)
+
+
+def _form(
+    games: pd.DataFrame, key: str, window: int, amount: pd.Series, seconds: str
+) -> pd.Series:
+    """Per player in `games` (one season), `amount` per 60 minutes of `seconds`
+    over his last `window` games less the same over all of them. A player
+    with no more than `window` games has no rest of season to compare with
+    and gets no value."""
+    games = games.assign(amount=amount).sort_values(
+        [key, "game_date", "game_id"], kind="stable"
+    )
+    by = games.groupby(key)
+    recent = by.tail(window).groupby(key)[["amount", seconds]].sum()
+    whole = by[["amount", seconds]].sum()
+    value = 3600 * (recent.amount / recent[seconds] - whole.amount / whole[seconds])
+    value = value[by.size().gt(window)]
+    return value[np.isfinite(value)]
+
+
+def skater_form(season_logs: pd.DataFrame) -> pd.Series:
+    """On-ice expected goal differential at 5v5 per 60, last 10 games less season."""
+    amount = season_logs.xgf_5v5 - season_logs.xga_5v5
+    return _form(season_logs, "player_id", SKATER_FORM_GAMES, amount, "toi_5v5")
+
+
+def goalie_form(season_logs: pd.DataFrame) -> pd.Series:
+    """Goals saved above expected per 60, last 5 appearances less season."""
+    played = season_logs[season_logs.toi > 0]
+    amount = played.xga - played.ga
+    return _form(played, "goalie_id", GOALIE_FORM_GAMES, amount, "toi")
 
 
 def skater_ratings(day: date, model: dict) -> pd.DataFrame:
@@ -95,6 +137,7 @@ def skater_ratings(day: date, model: dict) -> pd.DataFrame:
     club_games.index = club_games.index.map(lambda t: FRANCHISE_ALIASES.get(t, t))
     needed = now.team.map(club_games).map(lambda n: min(SKATER_GAMES, math.ceil(n / 2)))
     now["qualified"] = now.games >= needed
+    now[FORM_TRAIT] = now.player_id.map(skater_form(logs[logs.season.eq(season)]))
     return now
 
 
@@ -105,12 +148,14 @@ def goalie_ratings(day: date, model: dict, born: pd.Series) -> pd.DataFrame:
     rated = goalies.rate(logs, model["goalie"], born, day)
     rated["team"] = rated.team_abbr.replace(FRANCHISE_ALIASES)
     rated["qualified"] = rated.games >= GOALIE_GAMES
+    rated[FORM_TRAIT] = rated.goalie_id.map(goalie_form(logs[logs.season.eq(season)]))
     return rated
 
 
 def _rows(frame: pd.DataFrame, key: str, traits: list[str]) -> pd.DataFrame:
     """Long rows for the qualified players of `frame`: the grade from the
-    first trait, then each trait with its percentile at the position."""
+    first trait, then each trait with its percentile at the position, then
+    form for those who have it."""
     pool = frame[frame.qualified]
     identity = {
         "athlete_id": pool[key].astype(str),
@@ -127,13 +172,23 @@ def _rows(frame: pd.DataFrame, key: str, traits: list[str]) -> pd.DataFrame:
         ),
         **{t: (pool[t], _percentile(pool[t], pool.position_group)) for t in traits},
     }
-    return pd.concat(
-        [
-            pd.DataFrame({**identity, "trait": t, "value": v, "percentile": p})
-            for t, (v, p) in measured.items()
-        ],
-        ignore_index=True,
+    rows = [
+        pd.DataFrame({**identity, "trait": t, "value": v, "percentile": p})
+        for t, (v, p) in measured.items()
+    ]
+    formed = pool[FORM_TRAIT].notna()
+    form = pool.loc[formed, FORM_TRAIT]
+    rows.append(
+        pd.DataFrame(
+            {
+                **{k: v[formed] for k, v in identity.items()},
+                "trait": FORM_TRAIT,
+                "value": form,
+                "percentile": _percentile(form, pool.position_group[formed]),
+            }
+        )
     )
+    return pd.concat(rows, ignore_index=True)
 
 
 def run(day: date) -> pd.DataFrame:
@@ -167,7 +222,7 @@ def run(day: date) -> pd.DataFrame:
     rows["as_of"] = datetime.now(UTC)
     rows["model_version"] = MODEL_VERSION
     rows["kind"] = None
-    rows["in_grade"] = True
+    rows["in_grade"] = rows.trait.ne(FORM_TRAIT)
     # Only a goalie's grade carries an uncertainty so far: how much of his own
     # record the rating keeps, on the scale the football grades use.
     kept = keepers.set_index(keepers.goalie_id.astype(str)).reliability
