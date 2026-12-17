@@ -8,10 +8,10 @@ Completed seasons never change, so only the season in progress is refreshed.
 """
 
 import io
-import json
 import re
 import time
 import zipfile
+from datetime import date, timedelta
 
 import pandas as pd
 import requests
@@ -183,10 +183,16 @@ def _shots(season: int) -> pd.DataFrame:
     return out.sort_values(["game_id", "time"]).reset_index(drop=True)
 
 
-def plus_minus(season: int, day) -> pd.Series:
+def plus_minus(season: int, day: date) -> pd.Series:
     """Each skater's official plus/minus over the season's regular-season games
     before `day`, by player id, from the NHL stats API, paged by player id."""
-    expression = f'gameTypeId=2 and seasonId={season}{season + 1} and gameDate<"{day}"'
+    # The NHL accepts an inclusive date range with an end time and compact
+    # sort JSON. Mixing seasonId with gameDate or adding sort spaces gets 400.
+    through = day - timedelta(days=1)
+    expression = (
+        f'gameDate<="{through} 23:59:59" and gameDate>="{season}-09-01" '
+        "and gameTypeId=2"
+    )
     rows, total = [], None
     while total is None or len(rows) < total:
         response = _session.get(
@@ -196,7 +202,7 @@ def plus_minus(season: int, day) -> pd.Series:
                 "isGame": "true",
                 "start": len(rows),
                 "limit": STATS_PAGE_ROWS,
-                "sort": json.dumps([{"property": "playerId", "direction": "ASC"}]),
+                "sort": '[{"property":"playerId","direction":"ASC"}]',
                 "cayenneExp": expression,
             },
             timeout=60,
